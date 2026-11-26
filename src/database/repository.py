@@ -24,17 +24,19 @@ def upsert_paper(client: Neo4jClient, paper: dict) -> None:
     """Create or update a paper, its authors, and its categories.
 
     `paper`: arxiv_id, title, abstract, published_date, url, authors, categories,
-             optional citation_count and embedding.
+             optional citation_count and embedding. A missing citation count or
+             embedding never overwrites a value that is already stored.
     """
-    # stub=false means this paper is complete, even if it was previously
-    # created as a cited reference by another paper.
-    embedding = paper.get("embedding")
-    embedding_set = ", p.embedding = $embedding" if embedding is not None else ""
-    query = """
+    # stub=false marks the paper as complete, even if it was first created as a
+    # cited reference by another paper.
+    client.run_write(
+        """
         MERGE (p:Paper {arxiv_id: $arxiv_id})
         SET p.title = $title, p.abstract = $abstract,
             p.published_date = $published_date, p.url = $url,
-            p.citation_count = $citation_count, p.stub = false""" + embedding_set + """
+            p.citation_count = coalesce($citation_count, p.citation_count),
+            p.embedding = coalesce($embedding, p.embedding),
+            p.stub = false
         WITH p
         CALL {
             WITH p
@@ -52,20 +54,17 @@ def upsert_paper(client: Neo4jClient, paper: dict) -> None:
             RETURN count(*) AS categories_processed
         }
         RETURN p
-        """
-    params = {
-        "arxiv_id": paper["arxiv_id"],
-        "title": paper["title"],
-        "abstract": paper["abstract"],
-        "published_date": paper["published_date"],
-        "url": paper["url"],
-        "citation_count": paper.get("citation_count"),
-        "authors": paper["authors"],
-        "categories": paper["categories"],
-    }
-    if embedding is not None:
-        params["embedding"] = embedding
-    client.run_write(query, **params)
+        """,
+        arxiv_id=paper["arxiv_id"],
+        title=paper["title"],
+        abstract=paper["abstract"],
+        published_date=paper["published_date"],
+        url=paper["url"],
+        citation_count=paper.get("citation_count"),
+        embedding=paper.get("embedding"),
+        authors=paper["authors"],
+        categories=paper["categories"],
+    )
 
 
 def add_citations(

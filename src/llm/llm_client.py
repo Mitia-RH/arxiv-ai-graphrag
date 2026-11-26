@@ -9,13 +9,12 @@ import config
 def strip_thinking(text: str) -> str:
     """Remove complete or unbalanced Ollama thinking markers and their content."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    if re.search(r"</think>", text, flags=re.IGNORECASE):
-        text = re.split(r"</think>", text, flags=re.IGNORECASE)[-1]
-    return text.strip()
+    # If a closing tag is left over, everything before the last one is reasoning.
+    return re.split(r"</think>", text, flags=re.IGNORECASE)[-1].strip()
 
 
 def chat(system: str, user: str, temperature: float = 0.0) -> str:
-    """Send a message to Ollama and return the response text."""
+    """Send a message to Ollama and return the response text (thinking removed)."""
     response = requests.post(
         f"{config.OLLAMA_BASE_URL}/api/chat",
         json={
@@ -24,15 +23,14 @@ def chat(system: str, user: str, temperature: float = 0.0) -> str:
             "think": False,
             "options": {"temperature": temperature},  # 0.0 is deterministic, ideal for code.
             "messages": [
-                {"role": "system", "content": f"{system}\n/no_think"},
+                {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
         },
         timeout=300,
     )
     response.raise_for_status()
-    content = response.json()["message"]["content"]
-    return strip_thinking(content)
+    return strip_thinking(response.json()["message"]["content"])
 
 
 def embed(text: str) -> list[float]:

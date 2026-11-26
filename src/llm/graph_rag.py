@@ -1,6 +1,6 @@
-"""GraphRAG: question -> Cypher -> Neo4j -> generated answer.
+"""GraphRAG: question -> (Cypher | hybrid search) -> Neo4j -> generated answer.
 
-Each step is visible, and the generated Cypher is always returned for transparency.
+Each step is visible, and the generated query is always returned for transparency.
 """
 import json
 import logging
@@ -8,10 +8,12 @@ import re
 from typing import Any
 
 import config
-from src.llm.llm_client import chat, strip_thinking
+from src.llm.llm_client import chat
 from src.llm.retrieval import hybrid_search
 
 logger = logging.getLogger(__name__)
+
+MAX_CYPHER_ATTEMPTS = 2  # First try + one automatic correction.
 
 CYPHER_SYSTEM_PROMPT = """Generate read-only Cypher queries for Neo4j.
 Respond ONLY with the query, without explanations or code fences.
@@ -71,16 +73,11 @@ FORBIDDEN = re.compile(
 
 
 def clean_cypher(raw: str) -> str:
-    """Extract a read-only query from the model's response."""
-    text = strip_thinking(raw)
-    text = re.sub(r"```(?:[a-zA-Z0-9_+-]+)?", "", text).strip()
+    """Extract the query from the model's response (code fences, preface, trailing ';')."""
+    text = re.sub(r"```(?:[a-zA-Z0-9_+-]+)?", "", raw).strip()
     text = re.sub(r";\s*$", "", text).strip()
-    query_start = re.search(
-        r"\b(?:OPTIONAL\s+MATCH|MATCH|WITH)\b", text, flags=re.IGNORECASE
-    )
-    if query_start:
-        text = text[query_start.start():]
-    return text.strip()
+    query_start = re.search(r"\b(?:OPTIONAL\s+MATCH|MATCH|WITH)\b", text, flags=re.IGNORECASE)
+    return text[query_start.start():].strip() if query_start else text
 
 
 def is_read_only(cypher: str) -> bool:
@@ -93,9 +90,11 @@ def is_read_only(cypher: str) -> bool:
 
 def _shrink(rows: list[dict]) -> str:
     """Shrink results to fit the model's small context window."""
-    def cut(v):
-        return v[:config.MAX_CHARS_PER_VALUE] if isinstance(v, str) else v
-    small = [{k: cut(v) for k, v in row.items()} for row in rows[:config.MAX_ROWS_FOR_LLM]]
+    max_chars = config.MAX_CHARS_PER_VALUE
+    small = [
+        {key: value[:max_chars] if isinstance(value, str) else value for key, value in row.items()}
+        for row in rows[:config.MAX_ROWS_FOR_LLM]
+    ]
     return json.dumps(small, ensure_ascii=False, default=str)
 
 
@@ -107,43 +106,60 @@ def classify_question(question: str) -> str:
 
 def extract_search_terms(question: str) -> dict[str, str]:
     """Extract English Lucene keywords and an English translation of the question."""
-    raw_output = chat(SEARCH_TERMS_SYSTEM_PROMPT, f"Question: {question}")
-    text = strip_thinking(raw_output)
-    object_start = text.find("{")
-    if object_start >= 0:
+    fallback = {"keywords": question, "question_en": question}
+    text = chat(SEARCH_TERMS_SYSTEM_PROMPT, f"Question: {question}")
+    start = text.find("{")
+    if start < 0:
+        return fallback
+    try:
+        parsed, _ = json.JSONDecoder().raw_decode(text[start:])
+    except json.JSONDecodeError:
+        return fallback
+    is_valid = isinstance(parsed, dict) and all(
+        isinstance(parsed.get(key), str) and parsed[key].strip() for key in fallback
+    )
+    return {key: parsed[key] for key in fallback} if is_valid else fallback
+
+
+def _generate_answer(question: str, rows: list[dict]) -> str:
+    return chat(ANSWER_SYSTEM_PROMPT, f"Question: {question}\nResults: {_shrink(rows)}")
+
+
+def _text_to_cypher(client: Any, question: str) -> tuple[str, list[dict], str | None]:
+    """Generate and run a read-only query, retrying once on a Cypher error.
+
+    Returns (cypher, rows, error).
+    """
+    prompt = f"Question: {question}"
+    last_error = ""
+    for attempt in range(1, MAX_CYPHER_ATTEMPTS + 1):
+        cypher = clean_cypher(chat(CYPHER_SYSTEM_PROMPT, prompt))
+        if not is_read_only(cypher):
+            return cypher, [], "Query rejected: it is not read-only."
         try:
-            parsed, _ = json.JSONDecoder().raw_decode(text[object_start:])
-        except json.JSONDecodeError:
-            pass
-        else:
-            if (
-                isinstance(parsed, dict)
-                and isinstance(parsed.get("keywords"), str)
-                and parsed["keywords"].strip()
-                and isinstance(parsed.get("question_en"), str)
-                and parsed["question_en"].strip()
-            ):
-                return {
-                    "keywords": parsed["keywords"],
-                    "question_en": parsed["question_en"],
-                }
-    return {"keywords": question, "question_en": question}
+            return cypher, client.run_read(cypher), None
+        except Exception as error:
+            last_error = str(error)
+            logger.warning("Invalid Cypher (attempt %d): %s", attempt, last_error)
+            prompt = (f"Question: {question}\nPrevious query: {cypher}\n"
+                      f"Neo4j error: {last_error}\nFix the query.")
+    return cypher, [], f"Invalid Cypher after {MAX_CYPHER_ATTEMPTS} attempts: {last_error}"
 
 
 def _answer_with_topical_search(
     client: Any, question: str, result: dict[str, Any]
 ) -> dict[str, Any]:
-    search_terms = extract_search_terms(question)
-    rows = hybrid_search(client, search_terms["keywords"], search_terms["question_en"])
-    result["route"] = "topical"
-    result["cypher"] = (
-        "Hybrid: full-text + vector\n"
-        f"Keywords: {search_terms['keywords']}\n"
-        f"Question (English): {search_terms['question_en']}"
-    )
-    result["rows"] = rows
-    result["answer"] = chat(
-        ANSWER_SYSTEM_PROMPT, f"Question: {question}\nResults: {_shrink(rows)}"
+    terms = extract_search_terms(question)
+    rows = hybrid_search(client, terms["keywords"], terms["question_en"])
+    result.update(
+        route="topical",
+        cypher=(
+            "Hybrid: full-text + vector\n"
+            f"Keywords: {terms['keywords']}\n"
+            f"Question (English): {terms['question_en']}"
+        ),
+        rows=rows,
+        answer=_generate_answer(question, rows),
     )
     return result
 
@@ -158,40 +174,14 @@ def ask(client: Any, question: str) -> dict[str, Any]:
         "route": classify_question(question),
     }
 
-    if result["route"] == "topical":
-        return _answer_with_topical_search(client, question, result)
-
-    raw_output = chat(CYPHER_SYSTEM_PROMPT, f"Question: {question}")
-    logger.debug("Raw LLM output: %s", raw_output)
-    cypher = clean_cypher(raw_output)
-    result["cypher"] = cypher
-    if not is_read_only(cypher):
-        result["error"] = "Query rejected: it is not read-only."
-        return result
-
-    try:
-        rows = client.run_read(cypher)
-    except Exception as error:  # Invalid Cypher syntax: one automatic correction attempt.
-        logger.warning("Invalid Cypher (%s); retrying.", error)
-        fix_prompt = (f"Question: {question}\nPrevious query: {cypher}\n"
-                      f"Neo4j error: {error}\nFix the query.")
-        raw_output = chat(CYPHER_SYSTEM_PROMPT, fix_prompt)
-        logger.debug("Raw LLM output: %s", raw_output)
-        cypher = clean_cypher(raw_output)
-        result["cypher"] = cypher
-        if not is_read_only(cypher):
-            result["error"] = "Corrected query rejected: it is not read-only."
+    if result["route"] == "structural":
+        cypher, rows, error = _text_to_cypher(client, question)
+        result.update(cypher=cypher, rows=rows, error=error)
+        if error:
             return result
-        try:
-            rows = client.run_read(cypher)
-        except Exception as error2:
-            result["error"] = f"Invalid Cypher after correction: {error2}"
+        if rows:
+            result["answer"] = _generate_answer(question, rows)
             return result
+        # No rows: fall through to topical retrieval.
 
-    result["rows"] = rows
-    if not rows:
-        return _answer_with_topical_search(client, question, result)
-    result["answer"] = chat(
-        ANSWER_SYSTEM_PROMPT, f"Question: {question}\nResults: {_shrink(rows)}"
-    )
-    return result
+    return _answer_with_topical_search(client, question, result)

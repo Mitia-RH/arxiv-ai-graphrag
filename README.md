@@ -132,8 +132,6 @@ python -m pytest
 - **Indexes:** The full-text index on paper titles and abstracts supports keyword search.
   The vector index stores 768-dimensional embeddings and supports semantic search. The
   published-date and citation-count indexes support filtering and ranking.
-- **Concepts:** A uniqueness constraint for `:Concept.name` is created with the schema,
-  but concepts are not currently extracted or populated.
 - **Derived relationships and evaluation:** No derived-relationship workflow or evaluation
   harness/CLI is currently implemented.
 - Very recent papers may not yet be available in OpenAlex; they are ingested without citations.

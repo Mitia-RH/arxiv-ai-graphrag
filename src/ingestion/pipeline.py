@@ -24,29 +24,25 @@ def run(limit: int = config.MAX_PAPERS, offset: int = 0, force: bool = False) ->
     papers = fetch_papers(limit, offset=offset)
     with Neo4jClient() as client:
         create_schema(client)
-        skipped = 0
-        if not force:
-            existing_ids = get_existing_ids(client, [paper["arxiv_id"] for paper in papers])
-            papers_to_process = [
-                paper for paper in papers if paper["arxiv_id"] not in existing_ids
-            ]
-            skipped = len(papers) - len(papers_to_process)
-        else:
-            papers_to_process = papers
-        logger.info("Skipped %d papers already in the database.", skipped)
-        for i, paper in enumerate(papers_to_process, start=1):
+        existing_ids = (
+            set() if force
+            else get_existing_ids(client, [paper["arxiv_id"] for paper in papers])
+        )
+        to_process = [paper for paper in papers if paper["arxiv_id"] not in existing_ids]
+        logger.info("Skipped %d papers already in the database.", len(papers) - len(to_process))
+
+        for i, paper in enumerate(to_process, start=1):
             paper = enrich_paper(paper)
             try:
                 paper["embedding"] = embed(f"{paper['title']}. {paper['abstract']}")
-            except requests.RequestException as exc:
-                logger.warning("Could not embed paper %s: %s", paper["arxiv_id"], exc)
+            except requests.RequestException as error:
+                logger.warning("Could not embed paper %s: %s", paper["arxiv_id"], error)
             upsert_paper(client, paper)
-            if paper["references"]:
-                add_citations(client, paper["arxiv_id"], paper["references"])
+            add_citations(client, paper["arxiv_id"], paper["references"])
             logger.info("[%d/%d] %s | added %d citations | %s",
-                        i, len(papers_to_process), paper["arxiv_id"], len(paper["references"]),
+                        i, len(to_process), paper["arxiv_id"], len(paper["references"]),
                         paper["title"][:60])
-    return len(papers_to_process)
+    return len(to_process)
 
 
 if __name__ == "__main__":
@@ -54,7 +50,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Ingestion arXiv cs.AI -> Neo4j")
     parser.add_argument("--limit", type=int, default=config.MAX_PAPERS)
     parser.add_argument("--offset", type=int, default=0)
-    parser.add_argument("--force", action="store_true", help="Re-ingest papers already in the database")
+    parser.add_argument("--force", action="store_true",
+                        help="Re-ingest papers already in the database")
     args = parser.parse_args()
     total = run(args.limit, offset=args.offset, force=args.force)
     logger.info("Done: processed %d papers.", total)

@@ -1,5 +1,35 @@
 """Pure helpers for building paper-neighbourhood graph data."""
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from itertools import zip_longest
+
+Node = dict[str, str]
+Edge = dict[str, str]
+
+
+def _author_node(item: Mapping[str, str]) -> Node | None:
+    name = item.get("name", "").strip()
+    return {"id": f"author:{name}", "label": name, "kind": "author"} if name else None
+
+
+def _paper_node(item: Mapping[str, str]) -> Node | None:
+    arxiv_id = item.get("arxiv_id", "").strip()
+    if not arxiv_id:
+        return None
+    return {"id": f"paper:{arxiv_id}", "label": item.get("title") or arxiv_id, "kind": "paper"}
+
+
+def _entries(
+    items: Sequence[Mapping[str, str]],
+    to_node: Callable[[Mapping[str, str]], Node | None],
+    to_edge: Callable[[str], Edge],
+) -> list[tuple[Node, Edge]]:
+    """Pair each valid neighbour node with the edge that links it to the centre."""
+    entries = []
+    for item in items:
+        node = to_node(item)
+        if node:
+            entries.append((node, to_edge(node["id"])))
+    return entries
 
 
 def build_neighborhood_graph(
@@ -8,69 +38,46 @@ def build_neighborhood_graph(
     cited: Sequence[Mapping[str, str]],
     citing: Sequence[Mapping[str, str]],
     max_nodes: int = 50,
-) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    """Build PyVis-compatible nodes and edges for a one-hop paper neighbourhood."""
+) -> tuple[list[Node], list[Edge]]:
+    """Build PyVis-compatible nodes and edges for a one-hop paper neighbourhood.
+
+    When there are more than `max_nodes`, neighbours are taken in turn from
+    authors, cited papers and citing papers so every relation stays represented.
+    """
     if max_nodes < 1:
         raise ValueError("max_nodes must be at least one")
 
-    paper_id = f"paper:{paper['arxiv_id']}"
+    center_id = f"paper:{paper['arxiv_id']}"
     nodes = [{
-        "id": paper_id,
+        "id": center_id,
         "label": paper.get("title") or paper["arxiv_id"],
         "kind": "paper",
     }]
-    selected_ids = {paper_id}
-    relations = [
-        ("author", authors),
-        ("cited", cited),
-        ("citing", citing),
+    groups = [
+        _entries(authors, _author_node,
+                 lambda node_id: {"from": node_id, "to": center_id, "label": "WROTE"}),
+        _entries(cited, _paper_node,
+                 lambda node_id: {"from": center_id, "to": node_id, "label": "CITES"}),
+        _entries(citing, _paper_node,
+                 lambda node_id: {"from": node_id, "to": center_id, "label": "CITES"}),
     ]
-    candidates: list[tuple[str, str, str, str]] = []
-    for relation, group in relations:
-        for item in group:
-            if relation == "author":
-                name = item.get("name", "").strip()
-                if name:
-                    candidates.append((f"author:{name}", name, "author", relation))
-            else:
-                arxiv_id = item.get("arxiv_id", "").strip()
-                if arxiv_id:
-                    candidates.append((
-                        f"paper:{arxiv_id}",
-                        item.get("title") or arxiv_id,
-                        "paper",
-                        relation,
-                    ))
 
-    grouped_candidates = [
-        [candidate for candidate in candidates if candidate[3] == relation]
-        for relation, _ in relations
-    ]
-    for index in range(max(map(len, grouped_candidates), default=0)):
-        for group in grouped_candidates:
-            if index >= len(group) or len(nodes) >= max_nodes:
+    selected_ids = {center_id}
+    for round_entries in zip_longest(*groups):
+        for entry in round_entries:
+            if entry is None or len(nodes) >= max_nodes:
                 continue
-            node_id, label, kind, _ = group[index]
-            if node_id not in selected_ids:
-                nodes.append({"id": node_id, "label": label, "kind": kind})
-                selected_ids.add(node_id)
-        if len(nodes) >= max_nodes:
-            break
+            node = entry[0]
+            if node["id"] not in selected_ids:
+                nodes.append(node)
+                selected_ids.add(node["id"])
 
-    edges: list[dict[str, str]] = []
-    edge_keys: set[tuple[str, str, str]] = set()
-    for node_id, _, _, relation in candidates:
-        if node_id not in selected_ids:
-            continue
-        if relation == "author":
-            source, target, label = node_id, paper_id, "WROTE"
-        elif relation == "cited":
-            source, target, label = paper_id, node_id, "CITES"
-        else:
-            source, target, label = node_id, paper_id, "CITES"
-        edge_key = (source, target, label)
-        if edge_key not in edge_keys:
-            edges.append({"from": source, "to": target, "label": label})
-            edge_keys.add(edge_key)
-
+    edges: list[Edge] = []
+    seen: set[tuple[str, str, str]] = set()
+    for group in groups:
+        for node, edge in group:
+            key = (edge["from"], edge["to"], edge["label"])
+            if node["id"] in selected_ids and key not in seen:
+                edges.append(edge)
+                seen.add(key)
     return nodes, edges

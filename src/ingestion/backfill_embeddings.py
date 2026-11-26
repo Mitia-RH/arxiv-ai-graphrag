@@ -58,7 +58,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Backfill missing paper embeddings in Neo4j")
     parser.add_argument("--limit", type=int, help="Maximum number of papers to embed")
     args = parser.parse_args()
-    if args.limit is not None and args.limit < 0:
-        parser.error("--limit must be non-negative")
-    total = backfill(limit=args.limit)
+    try:
+        total = backfill(limit=args.limit)
+    except ValueError as error:
+        parser.error(str(error))
     logger.info("Done: backfilled %d paper embeddings.", total)
