@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from typing import Any
+import requests
 
 import config
 from src.llm.llm_client import chat
@@ -164,6 +165,24 @@ def _answer_with_topical_search(
     return result
 
 
+def _plain_answer(rows: list[dict]) -> str:
+    """Readable fallback when the model cannot write the answer."""
+    if not rows:
+        return "No papers were found."
+    lines = [
+        "- " + ", ".join(f"{key}: {value}" for key, value in row.items() if value is not None)
+        for row in rows[:config.MAX_ROWS_FOR_LLM]
+    ]
+    return "The language model did not respond in time. Raw results:\n" + "\n".join(lines)
+
+def _generate_answer(question: str, rows: list[dict]) -> str:
+    try:
+        return chat(ANSWER_SYSTEM_PROMPT, f"Question: {question}\nResults: {_shrink(rows)}")
+    except requests.RequestException as error:
+        logger.warning("Answer generation failed (%s); showing raw results.", error)
+        return _plain_answer(rows)
+
+
 def ask(client: Any, question: str) -> dict[str, Any]:
     """Ask the graph a question and return {answer, cypher, rows, error, route}."""
     result: dict[str, Any] = {
@@ -176,12 +195,9 @@ def ask(client: Any, question: str) -> dict[str, Any]:
 
     if result["route"] == "structural":
         cypher, rows, error = _text_to_cypher(client, question)
-        result.update(cypher=cypher, rows=rows, error=error)
-        if error:
+        if rows and not error:
+            result.update(cypher=cypher, rows=rows, answer=_generate_answer(question, rows))
             return result
-        if rows:
-            result["answer"] = _generate_answer(question, rows)
-            return result
-        # No rows: fall through to topical retrieval.
+        logger.info("Structural route unusable (%s); falling back to topical.", error or "no rows")
 
     return _answer_with_topical_search(client, question, result)

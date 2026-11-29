@@ -5,6 +5,9 @@ import streamlit as st
 import streamlit.components.v1 as components
 from pyvis.network import Network
 
+import requests 
+from src.llm.llm_client import capture_thinking, is_available, warm_up
+
 import config
 from src.database.analytics import compute_analytics
 from src.database.neo4j_client import Neo4jClient
@@ -37,23 +40,34 @@ def get_client() -> Neo4jClient:
 
 def show_assistant_details(msg: dict) -> None:
     st.caption(f"Route: {msg.get('route', 'unknown')}")
+    if msg.get("thinking"):
+        with st.expander("🧠 Model reasoning"):
+            for step in msg["thinking"]:
+                st.markdown(f"**{step['task']}**")
+                st.text(step["thinking"])
     with st.expander("View the Cypher query and raw data"):
         st.code(msg["cypher"], language="cypher")
         st.json(msg["rows"])
 
 
-def answer_question(question: str) -> dict:
+def answer_question(question: str, show_thinking: bool = False) -> dict:
     """Ask GraphRAG and return a chat message; failures become a visible warning."""
+    thoughts: list[dict] = []
     try:
-        res = graph_rag.ask(client, question)
+        with capture_thinking(show_thinking) as thoughts:
+            res = graph_rag.ask(client, question)
+    except requests.Timeout:
+        res = {"answer": "", "cypher": "", "rows": [], "route": "error",
+               "error": "Ollama took too long to answer. Check `ollama ps`, then try again."}
     except Exception as error:  # For example, Ollama is unavailable.
-        res = {"answer": "", "cypher": "", "rows": [], "error": str(error), "route": "error"}
+        res = {"answer": "", "cypher": "", "rows": [], "route": "error", "error": str(error)}
     return {
         "role": "assistant",
         "content": res["answer"] or f"⚠️ {res['error'] or 'No answer was generated.'}",
         "cypher": res["cypher"],
         "rows": res["rows"],
         "route": res["route"],
+        "thinking": thoughts,
     }
 
 
@@ -89,7 +103,16 @@ with st.sidebar:
 
     st.header("Local LLM")
     st.write(f"Model: `{config.OLLAMA_MODEL}`")
-    st.write("✅ Ollama is running" if is_available() else "❌ Ollama is unreachable")
+    show_thinking = st.toggle(
+        "Show model reasoning (slower)",
+        help="Lets Qwen3 think before each step and shows its reasoning under the answer.",
+    )
+
+    ollama_up = is_available()
+    st.write("Ollama is running" if ollama_up else "Ollama is unreachable")
+    if ollama_up and not st.session_state.get("models_warm"):
+        with st.spinner("Loading models into memory..."):
+            st.session_state["models_warm"] = warm_up()
 
     st.header("Ingestion")
     count_col, offset_col = st.columns(2)
@@ -125,7 +148,7 @@ with chat_tab:
             st.write(question)
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
-                msg = answer_question(question)
+                msg = answer_question(question, show_thinking)
             st.write(msg["content"])
             show_assistant_details(msg)
         history.append(msg)

@@ -10,11 +10,17 @@ NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
 NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "")
 
-# --- Ollama (LLM local) ---
+# --- Ollama (local LLM) ---
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
 EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
 EMBED_DIM = 768
+OLLAMA_TIMEOUT_S = int(os.getenv("OLLAMA_TIMEOUT_S", "120"))   # Read timeout per chat call.
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")      # Keep models in memory.
+OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "4096"))      # Fixed context = predictable RAM/speed.
+OLLAMA_MAX_TOKENS = int(os.getenv("OLLAMA_MAX_TOKENS", "400")) # Hard cap on generated tokens.
+OLLAMA_THINK_MAX_TOKENS = int(os.getenv("OLLAMA_THINK_MAX_TOKENS", "2500"))  # Thinking counts toward the cap.
+OLLAMA_THINK_TIMEOUT_S = int(os.getenv("OLLAMA_THINK_TIMEOUT_S", "300"))     # Thinking calls are slower.
 
 # --- Ingestion ---
 ARXIV_CATEGORY = "cs.AI"                         # Fixed project scope.
