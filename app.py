@@ -148,25 +148,27 @@ chat_tab, insights_tab, graph_tab = st.tabs(["Chat", "Insights", "Graph"])
 # ---------- Chat ----------
 with chat_tab:
     st.title("🕸️ ArXiv AI — GraphRAG")
+    messages_box = st.container(height=550)
+    question = st.chat_input("e.g. Which papers discuss LLM agents?") 
     st.caption("Ask a question about AI research (answers are based on the Neo4j graph).")
+    with messages_box:
+        history = st.session_state.setdefault("history", [])
+        for msg in history:
+            with st.chat_message(msg["role"]):
+                st.write(msg["content"])
+                if msg["role"] == "assistant":
+                    show_assistant_details(msg)
 
-    history = st.session_state.setdefault("history", [])
-    for msg in history:
-        with st.chat_message(msg["role"]):
-            st.write(msg["content"])
-            if msg["role"] == "assistant":
+        if question:
+            history.append({"role": "user", "content": question})
+            with st.chat_message("user"):
+                st.write(question)
+            with st.chat_message("assistant"):
+                with st.spinner("Thinking..."):
+                    msg = answer_question(question, show_thinking)
+                st.write(msg["content"])
                 show_assistant_details(msg)
-
-    if question := st.chat_input("e.g. Which papers discuss LLM agents?"):
-        history.append({"role": "user", "content": question})
-        with st.chat_message("user"):
-            st.write(question)
-        with st.chat_message("assistant"):
-            with st.spinner("Thinking..."):
-                msg = answer_question(question, show_thinking)
-            st.write(msg["content"])
-            show_assistant_details(msg)
-        history.append(msg)
+            history.append(msg)
 
 # ---------- Insights ----------
 with insights_tab:
