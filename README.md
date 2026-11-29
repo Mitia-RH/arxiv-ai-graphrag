@@ -25,9 +25,11 @@ and [Ollama](https://ollama.com/download). The Conda environment installs Python
 ## 1. Start Neo4j
 
 ```bash
-cp .env.example .env        # Then update NEO4J_PASSWORD (at least 8 characters).
+cp .env.example .env        
 docker compose up -d
 ```
+
+Update NEO4J_PASSWORD (at least 8 characters) before docker compose.
 
 Neo4j Browser: <http://localhost:7474> (credentials are in `.env`).
 
