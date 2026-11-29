@@ -10,7 +10,9 @@ import requests
 
 import config
 from src.llm.llm_client import chat
-from src.llm.retrieval import hybrid_search
+from src.llm.retrieval import (
+    DETAILS_QUERY, FULL_TEXT_QUERY, VECTOR_QUERY, hybrid_search,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +159,13 @@ def _answer_with_topical_search(
         cypher=(
             "Hybrid: full-text + vector\n"
             f"Keywords: {terms['keywords']}\n"
-            f"Question (English): {terms['question_en']}"
+            f"Question (English): {terms['question_en']}\n\n"
+            "// 1. Full-text search (params: $q = keywords, $k = 10)\n"
+            f"{FULL_TEXT_QUERY.strip()}\n\n"
+            "// 2. Vector search (params: $v = embedding of the question)\n"
+            f"{VECTOR_QUERY.strip()}\n\n"
+            "// 3. Merge with reciprocal rank fusion in Python, then load details\n"
+            f"{DETAILS_QUERY.strip()}"
         ),
         rows=rows,
         answer=_generate_answer(question, rows),
