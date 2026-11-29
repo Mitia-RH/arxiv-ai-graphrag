@@ -37,15 +37,29 @@ def get_client() -> Neo4jClient:
     create_schema(client)
     return client
 
+STEP_LABELS = {
+    "Classify the question": "Choosing the search strategy",
+    "Prepare a search": "Preparing the search terms",
+    "Generate read-only Cypher": "Writing the Cypher query",
+    "You are a scientific research assistant": "Writing the answer",
+}
+
+
+def step_label(task: str) -> str:
+    """Turn a prompt's first line into a readable step name."""
+    return next((label for prefix, label in STEP_LABELS.items() if task.startswith(prefix)), task)
 
 def show_assistant_details(msg: dict) -> None:
     st.caption(f"Route: {msg.get('route', 'unknown')}")
-    if msg.get("thinking"):
-        with st.expander("🧠 Model reasoning"):
-            for step in msg["thinking"]:
-                st.markdown(f"**{step['task']}**")
+    steps = msg.get("thinking") or []
+    if steps:
+        with st.expander(f"🧠 Reasoning ({len(steps)} steps)"):
+            for i, step in enumerate(steps, start=1):
+                if i > 1:
+                    st.divider()
+                st.markdown(f"**{i}. {step_label(step['task'])}**")
                 st.text(step["thinking"])
-    with st.expander("View the Cypher query and raw data"):
+    with st.expander("🔎 Cypher query and raw data"):
         st.code(msg["cypher"], language="cypher")
         st.json(msg["rows"])
 
@@ -102,11 +116,12 @@ with st.sidebar:
     st.metric("Citations", stats["citations"])
 
     st.header("Local LLM")
-    st.write(f"Model: `{config.OLLAMA_MODEL}`")
     show_thinking = st.toggle(
-        "Show model reasoning (slower)",
-        help="Lets Qwen3 think before each step and shows its reasoning under the answer.",
+        "Record model reasoning (slower)",
+        help="Qwen3 thinks before each step. The reasoning is hidden in a collapsed "
+             "'Reasoning' section under each answer.",
     )
+    st.write(f"Model: `{config.OLLAMA_THINK_MODEL if show_thinking else config.OLLAMA_MODEL}`")
 
     ollama_up = is_available()
     st.write("Ollama is running" if ollama_up else "Ollama is unreachable")

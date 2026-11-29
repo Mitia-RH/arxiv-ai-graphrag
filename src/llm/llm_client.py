@@ -54,7 +54,7 @@ def chat(system: str, user: str, temperature: float = 0.0) -> str:
     response = requests.post(
         f"{config.OLLAMA_BASE_URL}/api/chat",
         json={
-            "model": config.OLLAMA_MODEL,
+            "model": config.OLLAMA_THINK_MODEL if think else config.OLLAMA_MODEL,
             "stream": False,
             "think": think,
             "keep_alive": config.OLLAMA_KEEP_ALIVE,
@@ -69,12 +69,18 @@ def chat(system: str, user: str, temperature: float = 0.0) -> str:
                 {"role": "system", "content": system if think else f"{system}\n/no_think"},
                 {"role": "user", "content": user},
             ],
+            
         },
         timeout=(CONNECT_TIMEOUT_S,
                  config.OLLAMA_THINK_TIMEOUT_S if think else config.OLLAMA_TIMEOUT_S),
     )
     response.raise_for_status()
     message = response.json()["message"]
+    answer, inline_thinking = split_thinking(message["content"])
+    if not answer:
+        raise requests.RequestException(
+            "The model returned no answer (its token budget may have run out while reasoning)."
+        )
     answer, inline_thinking = split_thinking(message["content"])
     if steps is not None:
         reasoning = (message.get("thinking") or inline_thinking).strip()

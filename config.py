@@ -13,6 +13,7 @@ NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "")
 # --- Ollama (local LLM) ---
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
+OLLAMA_THINK_MODEL = os.getenv("OLLAMA_THINK_MODEL", "qwen3:4b")
 EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
 EMBED_DIM = 768
 OLLAMA_TIMEOUT_S = int(os.getenv("OLLAMA_TIMEOUT_S", "120"))   # Read timeout per chat call.
